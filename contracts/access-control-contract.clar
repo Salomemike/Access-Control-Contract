@@ -2,6 +2,7 @@
 (define-constant ERR-ALREADY-REGISTERED (err u101))
 (define-constant ERR-NOT-FOUND (err u102))
 (define-constant ERR-INVALID-ROLE (err u103))
+(define-constant ERR-ROLE-EXPIRED (err u104))
 
 (define-constant ROLE-NONE u0)
 (define-constant ROLE-ADMIN u1)
@@ -12,7 +13,7 @@
 
 (define-map user-roles 
     { user: principal } 
-    { role: uint }
+    { role: uint, expires-at: uint }
 )
 
 (define-map role-permissions
@@ -61,9 +62,41 @@
         (asserts! (is-valid-role new-role) ERR-INVALID-ROLE)
         (map-set user-roles
             { user: user }
-            { role: new-role }
+            { role: new-role, expires-at: u0 }
         )
         (ok true)
+    )
+)
+
+(define-public (grant-temporary-role (user principal) (new-role uint) (duration-blocks uint))
+    (begin
+        (try! (check-permission tx-sender "grant-role"))
+        (asserts! (is-valid-role new-role) ERR-INVALID-ROLE)
+        (asserts! (> duration-blocks u0) ERR-INVALID-ROLE)
+        (map-set user-roles
+            { user: user }
+            { role: new-role, expires-at: (+ stacks-block-height duration-blocks) }
+        )
+        (ok true)
+    )
+)
+
+(define-public (extend-role (user principal) (additional-blocks uint))
+    (begin
+        (try! (check-permission tx-sender "grant-role"))
+        (let (
+            (current-role-data (unwrap! (map-get? user-roles { user: user }) ERR-NOT-FOUND))
+            (current-expiry (get expires-at current-role-data))
+            (new-expiry (if (is-eq current-expiry u0)
+                        (+ stacks-block-height additional-blocks)
+                        (+ current-expiry additional-blocks)))
+        )
+        (map-set user-roles
+            { user: user }
+            { role: (get role current-role-data), expires-at: new-expiry }
+        )
+        (ok true)
+        )
     )
 )
 
@@ -72,7 +105,7 @@
         (try! (check-permission tx-sender "revoke-role"))
         (map-set user-roles
             { user: user }
-            { role: ROLE-NONE }
+            { role: ROLE-NONE, expires-at: u0 }
         )
         (ok true)
     )
@@ -120,14 +153,37 @@
 
 (define-read-only (get-user-role (user principal))
     (default-to 
-        { role: ROLE-NONE }
+        { role: ROLE-NONE, expires-at: u0 }
         (map-get? user-roles { user: user })
+    )
+)
+
+(define-read-only (is-role-active (user principal))
+    (let (
+        (user-role-data (get-user-role user))
+        (expiry (get expires-at user-role-data))
+    )
+    (and 
+        (not (is-eq (get role user-role-data) ROLE-NONE))
+        (or 
+            (is-eq expiry u0)
+            (< stacks-block-height expiry)
+        )
+    ))
+)
+
+(define-read-only (get-role-expiry (user principal))
+    (let (
+        (user-role-data (get-user-role user))
+    )
+    (ok (get expires-at user-role-data))
     )
 )
 
 (define-read-only (has-permission (user principal) (function-name (string-ascii 64)))
     (let (
         (user-role (get-user-role user))
+        (expiry (get expires-at user-role))
         (permission (default-to 
             { allowed: false }
             (map-get? role-permissions 
@@ -137,8 +193,15 @@
                 }
             )
         ))
+        (role-expired (and 
+            (not (is-eq expiry u0))
+            (>= stacks-block-height expiry)
+        ))
     )
-    (ok (get allowed permission))
+    (if role-expired
+        (ok false)
+        (ok (get allowed permission))
+    )
     )
 )
 
