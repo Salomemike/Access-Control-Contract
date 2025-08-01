@@ -3,6 +3,8 @@
 (define-constant ERR-NOT-FOUND (err u102))
 (define-constant ERR-INVALID-ROLE (err u103))
 (define-constant ERR-ROLE-EXPIRED (err u104))
+(define-constant ERR-SYSTEM-PAUSED (err u105))
+(define-constant ERR-FUNCTION-PAUSED (err u106))
 
 (define-constant ROLE-NONE u0)
 (define-constant ROLE-ADMIN u1)
@@ -10,6 +12,12 @@
 (define-constant ROLE-USER u3)
 
 (define-data-var contract-owner principal tx-sender)
+(define-data-var system-paused bool false)
+
+(define-map function-paused
+    { function-name: (string-ascii 64) }
+    { paused: bool }
+)
 
 (define-map user-roles 
     { user: principal } 
@@ -52,6 +60,44 @@
             { role: ROLE-USER, function-name: "update-profile" }
             { allowed: true })
             
+        (ok true)
+    )
+)
+
+(define-public (emergency-pause)
+    (begin
+        (try! (is-contract-owner))
+        (var-set system-paused true)
+        (ok true)
+    )
+)
+
+(define-public (emergency-unpause)
+    (begin
+        (try! (is-contract-owner))
+        (var-set system-paused false)
+        (ok true)
+    )
+)
+
+(define-public (pause-function (function-name (string-ascii 64)))
+    (begin
+        (try! (is-contract-owner))
+        (map-set function-paused
+            { function-name: function-name }
+            { paused: true }
+        )
+        (ok true)
+    )
+)
+
+(define-public (unpause-function (function-name (string-ascii 64)))
+    (begin
+        (try! (is-contract-owner))
+        (map-set function-paused
+            { function-name: function-name }
+            { paused: false }
+        )
         (ok true)
     )
 )
@@ -180,6 +226,21 @@
     )
 )
 
+(define-read-only (is-system-paused)
+    (var-get system-paused)
+)
+
+(define-read-only (is-function-paused (function-name (string-ascii 64)))
+    (let (
+        (pause-data (default-to 
+            { paused: false }
+            (map-get? function-paused { function-name: function-name })
+        ))
+    )
+    (get paused pause-data)
+    )
+)
+
 (define-read-only (has-permission (user principal) (function-name (string-ascii 64)))
     (let (
         (user-role (get-user-role user))
@@ -208,7 +269,11 @@
 (define-private (check-permission (user principal) (function-name (string-ascii 64)))
     (let (
         (has-perm (unwrap! (has-permission user function-name) ERR-NOT-AUTHORIZED))
+        (system-pause-check (var-get system-paused))
+        (function-pause-check (is-function-paused function-name))
     )
+    (asserts! (not system-pause-check) ERR-SYSTEM-PAUSED)
+    (asserts! (not function-pause-check) ERR-FUNCTION-PAUSED)
     (if has-perm
         (ok true)
         ERR-NOT-AUTHORIZED
