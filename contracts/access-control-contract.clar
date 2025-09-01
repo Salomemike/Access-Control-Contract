@@ -6,6 +6,14 @@
 (define-constant ERR-SYSTEM-PAUSED (err u105))
 (define-constant ERR-FUNCTION-PAUSED (err u106))
 
+(define-constant EVENT-ROLE-GRANTED u1)
+(define-constant EVENT-ROLE-REVOKED u2)
+(define-constant EVENT-PERMISSION-SET u3)
+(define-constant EVENT-SYSTEM-PAUSED u4)
+(define-constant EVENT-SYSTEM-UNPAUSED u5)
+(define-constant EVENT-FUNCTION-PAUSED u6)
+(define-constant EVENT-FUNCTION-UNPAUSED u7)
+
 (define-constant ROLE-NONE u0)
 (define-constant ROLE-ADMIN u1)
 (define-constant ROLE-MODERATOR u2)
@@ -13,6 +21,7 @@
 
 (define-data-var contract-owner principal tx-sender)
 (define-data-var system-paused bool false)
+(define-data-var audit-counter uint u0)
 
 (define-map function-paused
     { function-name: (string-ascii 64) }
@@ -27,6 +36,19 @@
 (define-map role-permissions
     { role: uint, function-name: (string-ascii 64) }
     { allowed: bool }
+)
+
+(define-map audit-log
+    { audit-id: uint }
+    { 
+        event-type: uint,
+        actor: principal,
+        target: (optional principal),
+        function-name: (optional (string-ascii 64)),
+        role: (optional uint),
+        block-height: uint,
+        success: bool
+    }
 )
 
 (define-public (initialize-permissions)
@@ -68,6 +90,7 @@
     (begin
         (try! (is-contract-owner))
         (var-set system-paused true)
+        (unwrap-panic (log-audit-event EVENT-SYSTEM-PAUSED none none none true))
         (ok true)
     )
 )
@@ -76,6 +99,7 @@
     (begin
         (try! (is-contract-owner))
         (var-set system-paused false)
+        (unwrap-panic (log-audit-event EVENT-SYSTEM-UNPAUSED none none none true))
         (ok true)
     )
 )
@@ -87,6 +111,7 @@
             { function-name: function-name }
             { paused: true }
         )
+        (unwrap-panic (log-audit-event EVENT-FUNCTION-PAUSED none (some function-name) none true))
         (ok true)
     )
 )
@@ -98,6 +123,7 @@
             { function-name: function-name }
             { paused: false }
         )
+        (unwrap-panic (log-audit-event EVENT-FUNCTION-UNPAUSED none (some function-name) none true))
         (ok true)
     )
 )
@@ -110,6 +136,7 @@
             { user: user }
             { role: new-role, expires-at: u0 }
         )
+        (unwrap-panic (log-audit-event EVENT-ROLE-GRANTED (some user) none (some new-role) true))
         (ok true)
     )
 )
@@ -123,6 +150,7 @@
             { user: user }
             { role: new-role, expires-at: (+ stacks-block-height duration-blocks) }
         )
+        (unwrap-panic (log-audit-event EVENT-ROLE-GRANTED (some user) none (some new-role) true))
         (ok true)
     )
 )
@@ -153,6 +181,7 @@
             { user: user }
             { role: ROLE-NONE, expires-at: u0 }
         )
+        (unwrap-panic (log-audit-event EVENT-ROLE-REVOKED (some user) none (some ROLE-NONE) true))
         (ok true)
     )
 )
@@ -165,6 +194,7 @@
             { role: role, function-name: function-name }
             { allowed: allowed }
         )
+        (unwrap-panic (log-audit-event EVENT-PERMISSION-SET none (some function-name) (some role) true))
         (ok true)
     )
 )
@@ -239,6 +269,45 @@
     )
     (get paused pause-data)
     )
+)
+
+(define-private (log-audit-event (event-type uint) (target (optional principal)) (function-name (optional (string-ascii 64))) (role (optional uint)) (success bool))
+    (let (
+        (audit-id (+ (var-get audit-counter) u1))
+    )
+    (var-set audit-counter audit-id)
+    (map-set audit-log
+        { audit-id: audit-id }
+        {
+            event-type: event-type,
+            actor: tx-sender,
+            target: target,
+            function-name: function-name,
+            role: role,
+            block-height: stacks-block-height,
+            success: success
+        }
+    )
+    (print {
+        audit-id: audit-id,
+        event-type: event-type,
+        actor: tx-sender,
+        target: target,
+        function-name: function-name,
+        role: role,
+        block-height: stacks-block-height,
+        success: success
+    })
+    (ok audit-id)
+    )
+)
+
+(define-read-only (get-audit-event (audit-id uint))
+    (map-get? audit-log { audit-id: audit-id })
+)
+
+(define-read-only (get-total-audit-events)
+    (var-get audit-counter)
 )
 
 (define-read-only (has-permission (user principal) (function-name (string-ascii 64)))
