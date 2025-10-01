@@ -5,6 +5,9 @@
 (define-constant ERR-ROLE-EXPIRED (err u104))
 (define-constant ERR-SYSTEM-PAUSED (err u105))
 (define-constant ERR-FUNCTION-PAUSED (err u106))
+(define-constant ERR-DELEGATION-EXISTS (err u107))
+(define-constant ERR-NO-DELEGATION (err u108))
+(define-constant ERR-CANNOT-DELEGATE-NONE (err u109))
 
 (define-constant EVENT-ROLE-GRANTED u1)
 (define-constant EVENT-ROLE-REVOKED u2)
@@ -13,6 +16,8 @@
 (define-constant EVENT-SYSTEM-UNPAUSED u5)
 (define-constant EVENT-FUNCTION-PAUSED u6)
 (define-constant EVENT-FUNCTION-UNPAUSED u7)
+(define-constant EVENT-DELEGATION-CREATED u8)
+(define-constant EVENT-DELEGATION-REVOKED u9)
 
 (define-constant ROLE-NONE u0)
 (define-constant ROLE-ADMIN u1)
@@ -49,6 +54,11 @@
         block-height: uint,
         success: bool
     }
+)
+
+(define-map role-delegations
+    { delegator: principal, delegate: principal }
+    { expires-at: uint }
 )
 
 (define-public (initialize-permissions)
@@ -186,6 +196,34 @@
     )
 )
 
+(define-public (delegate-role (delegate principal) (duration-blocks uint))
+    (let (
+        (delegator-role (get-user-role tx-sender))
+        (current-delegation (map-get? role-delegations { delegator: tx-sender, delegate: delegate }))
+    )
+    (asserts! (is-role-active tx-sender) ERR-NOT-AUTHORIZED)
+    (asserts! (not (is-eq (get role delegator-role) ROLE-NONE)) ERR-CANNOT-DELEGATE-NONE)
+    (asserts! (is-none current-delegation) ERR-DELEGATION-EXISTS)
+    (asserts! (> duration-blocks u0) ERR-INVALID-ROLE)
+    (map-set role-delegations
+        { delegator: tx-sender, delegate: delegate }
+        { expires-at: (+ stacks-block-height duration-blocks) }
+    )
+    (unwrap-panic (log-audit-event EVENT-DELEGATION-CREATED (some delegate) none (some (get role delegator-role)) true))
+    (ok true)
+    )
+)
+
+(define-public (revoke-delegation (delegate principal))
+    (let (
+        (delegation (unwrap! (map-get? role-delegations { delegator: tx-sender, delegate: delegate }) ERR-NO-DELEGATION))
+    )
+    (map-delete role-delegations { delegator: tx-sender, delegate: delegate })
+    (unwrap-panic (log-audit-event EVENT-DELEGATION-REVOKED (some delegate) none none true))
+    (ok true)
+    )
+)
+
 (define-public (set-permission (role uint) (function-name (string-ascii 64)) (allowed bool))
     (begin
         (try! (check-permission tx-sender "set-permission"))
@@ -310,6 +348,35 @@
     (var-get audit-counter)
 )
 
+(define-read-only (get-delegation (delegator principal) (delegate principal))
+    (map-get? role-delegations { delegator: delegator, delegate: delegate })
+)
+
+(define-read-only (is-delegation-active (delegator principal) (delegate principal))
+    (match (map-get? role-delegations { delegator: delegator, delegate: delegate })
+        delegation-data (< stacks-block-height (get expires-at delegation-data))
+        false
+    )
+)
+
+(define-read-only (has-delegated-permission (delegate principal) (delegator principal) (function-name (string-ascii 64)))
+    (let (
+        (delegation (map-get? role-delegations { delegator: delegator, delegate: delegate }))
+        (delegator-role (get-user-role delegator))
+    )
+    (match delegation
+        delegation-data 
+            (if (and 
+                    (< stacks-block-height (get expires-at delegation-data))
+                    (is-role-active delegator))
+                (has-permission delegator function-name)
+                (ok false)
+            )
+        (ok false)
+    )
+    )
+)
+
 (define-read-only (has-permission (user principal) (function-name (string-ascii 64)))
     (let (
         (user-role (get-user-role user))
@@ -347,6 +414,18 @@
         (ok true)
         ERR-NOT-AUTHORIZED
     ))
+)
+
+(define-private (check-permission-with-delegation (user principal) (function-name (string-ascii 64)))
+    (let (
+        (has-perm (unwrap! (has-permission user function-name) ERR-NOT-AUTHORIZED))
+        (system-pause-check (var-get system-paused))
+        (function-pause-check (is-function-paused function-name))
+    )
+    (asserts! (not system-pause-check) ERR-SYSTEM-PAUSED)
+    (asserts! (not function-pause-check) ERR-FUNCTION-PAUSED)
+    (ok has-perm)
+    )
 )
 
 (define-private (is-contract-owner)
