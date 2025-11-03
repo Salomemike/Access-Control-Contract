@@ -8,6 +8,8 @@
 (define-constant ERR-DELEGATION-EXISTS (err u107))
 (define-constant ERR-NO-DELEGATION (err u108))
 (define-constant ERR-CANNOT-DELEGATE-NONE (err u109))
+(define-constant ERR-REQUEST-EXISTS (err u110))
+(define-constant ERR-NO-REQUEST (err u111))
 
 (define-constant EVENT-ROLE-GRANTED u1)
 (define-constant EVENT-ROLE-REVOKED u2)
@@ -18,6 +20,8 @@
 (define-constant EVENT-FUNCTION-UNPAUSED u7)
 (define-constant EVENT-DELEGATION-CREATED u8)
 (define-constant EVENT-DELEGATION-REVOKED u9)
+(define-constant EVENT-ROLE-REQUESTED u10)
+(define-constant EVENT-ROLE-REQUEST-DENIED u11)
 
 (define-constant ROLE-NONE u0)
 (define-constant ROLE-ADMIN u1)
@@ -59,6 +63,11 @@
 (define-map role-delegations
     { delegator: principal, delegate: principal }
     { expires-at: uint }
+)
+
+(define-map role-requests
+    { user: principal }
+    { role: uint, reason: (optional (string-ascii 128)), requested-at: uint }
 )
 
 (define-public (initialize-permissions)
@@ -222,6 +231,55 @@
     (unwrap-panic (log-audit-event EVENT-DELEGATION-REVOKED (some delegate) none none true))
     (ok true)
     )
+)
+
+(define-public (request-role (role uint) (reason (optional (string-ascii 128))))
+    (let (
+        (system-pause-check (var-get system-paused))
+        (function-pause-check (is-function-paused "request-role"))
+        (existing (map-get? role-requests { user: tx-sender }))
+    )
+    (asserts! (not system-pause-check) ERR-SYSTEM-PAUSED)
+    (asserts! (not function-pause-check) ERR-FUNCTION-PAUSED)
+    (asserts! (is-valid-role role) ERR-INVALID-ROLE)
+    (asserts! (is-none existing) ERR-REQUEST-EXISTS)
+    (map-set role-requests
+        { user: tx-sender }
+        { role: role, reason: reason, requested-at: stacks-block-height }
+    )
+    (unwrap-panic (log-audit-event EVENT-ROLE-REQUESTED (some tx-sender) none (some role) true))
+    (ok true)
+    )
+)
+
+(define-public (approve-role-request (user principal))
+    (let (
+        (req (unwrap! (map-get? role-requests { user: user }) ERR-NO-REQUEST))
+        (new-role (get role req))
+    )
+    (try! (check-permission tx-sender "grant-role"))
+    (map-set user-roles
+        { user: user }
+        { role: new-role, expires-at: u0 }
+    )
+    (map-delete role-requests { user: user })
+    (unwrap-panic (log-audit-event EVENT-ROLE-GRANTED (some user) none (some new-role) true))
+    (ok true)
+    )
+)
+
+(define-public (deny-role-request (user principal))
+    (begin
+        (try! (check-permission tx-sender "grant-role"))
+        (unwrap! (map-get? role-requests { user: user }) ERR-NO-REQUEST)
+        (map-delete role-requests { user: user })
+        (unwrap-panic (log-audit-event EVENT-ROLE-REQUEST-DENIED (some user) none none true))
+        (ok true)
+    )
+)
+
+(define-read-only (get-role-request (user principal))
+    (map-get? role-requests { user: user })
 )
 
 (define-public (set-permission (role uint) (function-name (string-ascii 64)) (allowed bool))
